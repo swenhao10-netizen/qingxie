@@ -31,7 +31,7 @@ import kotlin.random.Random
 @SuppressLint("ViewConstructor")
 class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
 
-    class K(val label: String, val code: String, val type: Int, val u: Float) {
+    class K(val label: String, val code: String, val type: Int, val u: Float, val alt: String = "") {
         val r = RectF()
         var rim: Shader? = null
         var cap: Shader? = null
@@ -86,7 +86,21 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
     private val icons = HashMap<Int, Drawable>()
     private fun icon(id: Int) = icons.getOrPut(id) { context.getDrawable(id)!!.mutate() }
 
-    private val pressed = HashMap<Int, K>()
+    class Press(val k: K, val x0: Float) { var done = false; var steps = 0 }
+    private val pressed = HashMap<Int, Press>()
+    private var expanded = false
+    private var gridScroll = 0f
+    private var gridMax = 0f
+    private val gridR = ArrayList<RectF>()
+    private val alt = Runnable {
+        val e = pressed.entries.firstOrNull { it.value.k.type == CH && !it.value.done && it.value.k.alt.isNotEmpty() } ?: return@Runnable
+        e.value.done = true
+        buzz()
+        ime.onChar(e.value.k.alt, false)
+        popAlt = true
+        invalidate()
+    }
+    private var popAlt = false
     private var popKey: K? = null
     private val h = Handler(Looper.getMainLooper())
     private var repeatPid = -1
@@ -169,7 +183,7 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
         val dot = if (zh) "。" else "."
         rows = when (mode) {
             M_LET -> listOf(
-                "qwertyuiop".map { ch(it.toString()) },
+                "qwertyuiop".mapIndexed { i, c -> K(c.toString(), c.toString(), CH, 1f, "1234567890"[i].toString()) },
                 listOf(K("", "", GAP, .5f)) + "asdfghjkl".map { ch(it.toString()) } + K("", "", GAP, .5f),
                 listOf(K("", "", SHIFT, 1.5f)) + "zxcvbnm".map { ch(it.toString()) } + K("", "", DEL, 1.5f),
                 listOf(K("123", "", NUM, 1.3f), K(if (zh) "中" else "英", "", LANG, 1.1f),
@@ -266,7 +280,7 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
         val bg = bgBmp
         if (bg != null) c.drawBitmap(bg, 0f, 0f, null)
         else if (!blurOk) {
-            pLayer.color = if (th.dark) Look.alpha(Look.mix(th.base, Color.BLACK, .35f), .97f) else Look.alpha(Look.mix(th.base, Color.WHITE, .55f), .97f)
+            pLayer.color = if (th.dark) 0xFF1B1D21.toInt() else 0xFFD4D7DC.toInt()
             c.drawRect(0f, 0f, w, hh, pLayer)
         }
         val o = th.o
@@ -278,15 +292,18 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
             pNoise.alpha = if (th.dark) 16 else 22
             c.drawRect(0f, 0f, w, hh, pNoise)
         } else {
-            pLayer.color = if (th.dark) Look.alpha(Color.WHITE, .03f + (1 - o) * .14f) else Look.alpha(Color.WHITE, .22f + (1 - o) * .3f)
+            pLayer.color = if (th.dark) Look.alpha(Color.BLACK, .2f + (1 - o) * .35f) else Look.alpha(0xFFCDD1D7.toInt(), .3f + (1 - o) * .45f)
             c.drawRect(0f, 0f, w, hh, pLayer)
         }
         c.drawRect(0f, 0f, w, hh, pSheen)
         c.drawRect(0f, 0f, w, d(1f), pTop)
 
         drawBar(c)
-        if (mode == M_CLIP) drawClips(c) else for (k in keys) drawKey(c, k)
-        popKey?.let { drawPop(c, it) }
+        when {
+            gridMode -> drawGrid(c)
+            mode == M_CLIP -> drawClips(c)
+            else -> { for (k in keys) drawKey(c, k); popKey?.let { drawPop(c, it) } }
+        }
     }
 
     private fun drawBar(c: Canvas) {
@@ -305,14 +322,14 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
         if (dec.composing || dec.predicting) {
             var base = barH / 2 + 7 * sp
             if (dec.composing) {
-                pSmall.textSize = 12 * sp; pSmall.color = th.sub
-                c.drawText(dec.display, padH + d(12f), d(13f), pSmall)
-                base = d(37f)
+                pSmall.textSize = 14 * sp; pSmall.color = th.sub
+                c.drawText(dec.display, padH + d(10f), d(15f), pSmall)
+                base = d(38f)
             }
             pCand.textSize = 19 * sp
             var x = padH + d(4f)
             c.save()
-            c.clipRect(0f, 0f, w, barH)
+            c.clipRect(0f, 0f, if (expanded) 0f else w - d(44f), barH)
             dec.cands.forEachIndexed { i, s ->
                 val tw = pCand.measureText(s) + d(24f)
                 candX.add(x); candW.add(tw)
@@ -325,7 +342,10 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
                 x += tw
             }
             c.restore()
-            maxScroll = max(0f, x - w + padH)
+            maxScroll = max(0f, x - w + padH + d(44f))
+            if (expanded || maxScroll > 0f) {
+                drawIcon(c, if (expanded) R.drawable.i_up else R.drawable.i_down, w - d(24f), if (dec.composing) d(30f) else barH / 2, th.fg)
+            }
             return
         }
         drawIcon(c, R.drawable.i_clip, d(30f), barH / 2, th.fg)
@@ -346,7 +366,7 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
     private fun isFunc(k: K) = k.type != CH && k.type != SPACE
 
     private fun drawKey(c: Canvas, k: K) {
-        val down = pressed.containsValue(k)
+        val down = pressed.values.any { it.k === k }
         val r = tmp
         r.set(k.r)
         val rad = d(12f)
@@ -370,9 +390,9 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
             pFill.shader = null
             pFill.color = when {
                 enter -> Look.alpha(th.primary, .85f)
-                down -> Look.alpha(Color.WHITE, if (th.dark) .28f else .62f)
-                isFunc(k) -> Look.alpha(Color.WHITE, if (th.dark) .05f else .2f)
-                else -> Look.alpha(Color.WHITE, if (th.dark) .11f else .4f)
+                down -> Look.alpha(Color.WHITE, if (th.dark) .3f else .55f)
+                isFunc(k) -> Look.alpha(Color.WHITE, if (th.dark) .08f else .5f)
+                else -> Look.alpha(Color.WHITE, if (th.dark) .16f else .88f)
             }
             pFill.setShadowLayer(d(6f), 0f, d(2f), if (th.dark) 0x30000000 else 0x1A000000)
             c.drawRoundRect(r, rad, rad, pFill)
@@ -394,6 +414,7 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
             else -> {
                 val t = if (!zh && mode == M_LET && shift > 0 && k.label.length == 1 && k.label[0].isLetter()) k.label.uppercase() else k.label
                 label(c, t, cx, cy, if (t.length == 1 && t[0].isLetterOrDigit()) 22f else 19f, fg, false)
+                if (k.alt.isNotEmpty()) { pSmall.textSize = 9 * sp; pSmall.color = th.sub; c.drawText(k.alt, r.right - d(10f), r.top + d(12f), pSmall) }
             }
         }
     }
@@ -422,7 +443,7 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
         pFill.clearShadowLayer()
         pRim.shader = LinearGradient(tmp.left, tmp.top, tmp.right, tmp.bottom, intArrayOf(Look.alpha(Color.WHITE, .8f), Look.alpha(Color.WHITE, .1f), Look.alpha(Color.WHITE, .4f)), null, Shader.TileMode.CLAMP)
         c.drawRoundRect(tmp, rad, rad, pRim)
-        val t = if (!zh && mode == M_LET && shift > 0 && k.label[0].isLetter()) k.label.uppercase() else k.label
+        val t = if (popAlt && k.alt.isNotEmpty()) k.alt else if (!zh && mode == M_LET && shift > 0 && k.label[0].isLetter()) k.label.uppercase() else k.label
         label(c, t, tmp.centerX(), tmp.top + bh * .42f, 30f, if (th.acry) th.ink else if (th.dark) Color.WHITE else 0xFF141414.toInt(), false)
     }
 
@@ -480,19 +501,25 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
         val i = e.actionIndex
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> down(e.getPointerId(i), e.getX(i), e.getY(i))
-            MotionEvent.ACTION_MOVE -> if (trackPid >= 0) {
-                val pi = e.findPointerIndex(trackPid)
-                if (pi >= 0) move(e.getX(pi), e.getY(pi))
-            }
+            MotionEvent.ACTION_MOVE -> for (p in 0 until e.pointerCount) move(e.getPointerId(p), e.getX(p), e.getY(p))
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> up(e.getPointerId(i), e.getX(i), e.getY(i))
-            MotionEvent.ACTION_CANCEL -> { pressed.clear(); popKey = null; trackPid = -1; stopRepeat(); h.removeCallbacks(longPress); invalidate() }
+            MotionEvent.ACTION_CANCEL -> {
+                pressed.clear(); popKey = null; trackPid = -1; stopRepeat()
+                h.removeCallbacks(longPress); h.removeCallbacks(alt); invalidate()
+            }
         }
         return true
     }
 
+    private val gridMode get() = expanded && (ime.dec.composing || ime.dec.predicting)
+
     private fun down(pid: Int, x: Float, y: Float) {
         if (y < barH) {
             trackPid = pid; trackArea = 0; trackX0 = x; trackY0 = y; scroll0 = scroll; moved = false
+            return
+        }
+        if (gridMode) {
+            trackPid = pid; trackArea = 2; trackX0 = x; trackY0 = y; scroll0 = gridScroll; moved = false
             return
         }
         if (mode == M_CLIP) {
@@ -502,20 +529,44 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
             return
         }
         val k = hit(x, y) ?: return
+        pressed.values.filter { it.k.type == CH && !it.done }.forEach { it.done = true; commitKey(it.k) }
         buzz()
-        pressed[pid] = k
+        pressed[pid] = Press(k, x)
+        popAlt = false
         popKey = if (k.type == CH) k else null
-        act(k, pid)
+        when (k.type) {
+            CH -> { h.removeCallbacks(alt); if (k.alt.isNotEmpty()) h.postDelayed(alt, 380) }
+            SPACE -> {}
+            else -> act(k, pid)
+        }
         invalidate()
     }
 
-    private fun move(x: Float, y: Float) {
-        if (trackArea == 0) {
-            if (abs(x - trackX0) > d(8f)) moved = true
-            if (moved) { scroll = (scroll0 - (x - trackX0)).coerceIn(0f, maxScroll); invalidate() }
-        } else {
-            if (abs(y - trackY0) > d(8f)) { moved = true; h.removeCallbacks(longPress) }
-            if (moved) { clipScroll = (scroll0 - (y - trackY0)).coerceIn(0f, clipMax); invalidate() }
+    private fun move(pid: Int, x: Float, y: Float) {
+        if (pid == trackPid) {
+            when (trackArea) {
+                0 -> {
+                    if (abs(x - trackX0) > d(8f)) moved = true
+                    if (moved) { scroll = (scroll0 - (x - trackX0)).coerceIn(0f, maxScroll); invalidate() }
+                }
+                1 -> {
+                    if (abs(y - trackY0) > d(8f)) { moved = true; h.removeCallbacks(longPress) }
+                    if (moved) { clipScroll = (scroll0 - (y - trackY0)).coerceIn(0f, clipMax); invalidate() }
+                }
+                else -> {
+                    if (abs(y - trackY0) > d(8f)) moved = true
+                    if (moved) { gridScroll = (scroll0 - (y - trackY0)).coerceIn(0f, gridMax); invalidate() }
+                }
+            }
+            return
+        }
+        val p = pressed[pid] ?: return
+        if (p.k.type == SPACE) {
+            val st = ((x - p.x0) / d(13f)).toInt()
+            if (st != p.steps) {
+                if (!p.done && abs(x - p.x0) > d(16f)) p.done = true
+                if (p.done) { ime.moveCursor(st - p.steps); p.steps = st; if (Prefs.vibrate) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) }
+            }
         }
     }
 
@@ -523,15 +574,29 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
         if (pid == trackPid) {
             trackPid = -1
             h.removeCallbacks(longPress)
-            if (!moved) {
-                if (trackArea == 0) barTap(x) else if (!longFired && longIdx >= 0) { buzz(); ime.paste(clips[longIdx]) }
+            if (!moved) when (trackArea) {
+                0 -> barTap(x)
+                1 -> if (!longFired && longIdx >= 0) { buzz(); ime.paste(clips[longIdx]) }
+                else -> gridTap(x, y)
             }
             return
         }
-        val k = pressed.remove(pid)
-        if (k != null && k.type == DEL && pid == repeatPid) stopRepeat()
+        val p = pressed.remove(pid) ?: return
+        val k = p.k
+        when (k.type) {
+            CH -> { h.removeCallbacks(alt); if (!p.done) commitKey(k) }
+            SPACE -> if (!p.done) ime.onSpace()
+            DEL -> if (pid == repeatPid) stopRepeat()
+        }
         if (popKey == k) popKey = null
         invalidate()
+    }
+
+    private fun commitKey(k: K) {
+        var s = k.code
+        if (!zh && mode == M_LET && shift > 0 && s.length == 1 && s[0].isLetter()) s = s.uppercase()
+        ime.onChar(s, zh && mode == M_LET)
+        if (shift == 1 && !zh) shift = 0
     }
 
     private fun stopRepeat() { h.removeCallbacks(repeat); repeatPid = -1 }
@@ -545,6 +610,8 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
         }
         val dec = ime.dec
         if (dec.composing || dec.predicting) {
+            if (x > w - d(48f) && (expanded || maxScroll > 0f)) { buzz(); expanded = !expanded; gridScroll = 0f; invalidate(); return }
+            if (expanded) return
             val xx = x + scroll
             for (j in candX.indices) if (xx >= candX[j] && xx < candX[j] + candW[j]) { buzz(); scroll = 0f; ime.onPick(j); return }
             return
@@ -556,14 +623,45 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
         }
     }
 
+    private fun gridTap(x: Float, y: Float) {
+        val yy = y + gridScroll
+        gridR.forEachIndexed { j, r -> if (r.contains(x, yy)) { buzz(); ime.onPick(j); gridScroll = 0f; return } }
+    }
+
+    private fun drawGrid(c: Canvas) {
+        val w = width.toFloat()
+        val top = barH + padTop
+        val bottom = height - navInset - padBot
+        pCand.textSize = 19 * sp
+        pCand.typeface = Typeface.DEFAULT
+        gridR.clear()
+        val cellH = d(50f)
+        val minW = (w - 2 * padH) / 5
+        var x = padH; var y = top
+        ime.dec.cands.forEach { s ->
+            val cw = max(minW, pCand.measureText(s) + d(28f)).coerceAtMost(w - 2 * padH)
+            if (x + cw > w - padH + 1) { x = padH; y += cellH }
+            gridR.add(RectF(x, y, x + cw, y + cellH))
+            x += cw
+        }
+        gridMax = max(0f, y + cellH - bottom)
+        c.save()
+        c.clipRect(0f, top, w, bottom)
+        pRim.shader = null; pRim.strokeWidth = d(.6f); pRim.color = Look.alpha(th.fg, .12f)
+        gridR.forEachIndexed { j, r ->
+            val ty = r.top - gridScroll
+            if (ty + cellH < top || ty > bottom) return@forEachIndexed
+            c.drawLine(r.left, ty + cellH, r.right, ty + cellH, pRim)
+            pCand.color = if (j == 0 && !ime.dec.predicting) th.accent else th.fg
+            val tw = pCand.measureText(ime.dec.cands[j])
+            val fm = pCand.fontMetrics
+            c.drawText(ime.dec.cands[j], r.centerX() - tw / 2, ty + cellH / 2 - (fm.ascent + fm.descent) / 2, pCand)
+        }
+        c.restore()
+    }
+
     private fun act(k: K, pid: Int) {
         when (k.type) {
-            CH -> {
-                var s = k.code
-                if (!zh && mode == M_LET && shift > 0 && s.length == 1 && s[0].isLetter()) s = s.uppercase()
-                ime.onChar(s, zh && mode == M_LET)
-                if (shift == 1 && !zh) { shift = 0 }
-            }
             DEL -> { ime.onDelete(); repeatPid = pid; h.removeCallbacks(repeat); h.postDelayed(repeat, 420) }
             SHIFT -> {
                 val now = System.currentTimeMillis()
@@ -580,12 +678,15 @@ class KeyboardView(ctx: Context, private val ime: QxIme) : View(ctx) {
             MORE -> { mode = M_MORE; build() }
             BACK -> { mode = M_LET; build() }
             LANG -> { ime.commitRaw(); zh = !zh; shift = 0; build() }
-            SPACE -> ime.onSpace()
             ENTER -> ime.onEnter()
         }
     }
 
-    fun refresh() { if (!ime.dec.composing && !ime.dec.predicting) scroll = 0f; invalidate() }
+    fun refresh() {
+        val dec = ime.dec
+        if (!dec.composing && !dec.predicting) { scroll = 0f; expanded = false }
+        invalidate()
+    }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()

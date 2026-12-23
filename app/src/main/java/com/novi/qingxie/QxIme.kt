@@ -73,6 +73,8 @@ class QxIme : InputMethodService() {
 
     private fun applyWindow() {
         val w = window?.window ?: return
+        w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        w.setGravity(android.view.Gravity.BOTTOM)
         w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         w.setFormat(PixelFormat.TRANSLUCENT)
         @Suppress("DEPRECATION")
@@ -161,6 +163,12 @@ class QxIme : InputMethodService() {
             dec.predict(s.takeLast(if (wasPredict) 2 else 3))
         }
         kv?.refresh()
+    }
+
+    fun moveCursor(n: Int) {
+        if (n == 0 || dec.composing) return
+        val code = if (n > 0) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT
+        repeat(kotlin.math.abs(n)) { sendDownUpKeyEvents(code) }
     }
 
     fun paste(s: String) { commitRaw(); commit(s) }
