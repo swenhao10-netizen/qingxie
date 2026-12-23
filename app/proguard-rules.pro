@@ -1,0 +1,2 @@
+-keep class com.novi.qingxie.Engine { *; }
+-keepclasseswithmembernames class * { native <methods>; }

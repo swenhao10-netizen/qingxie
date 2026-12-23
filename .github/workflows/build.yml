@@ -1,0 +1,38 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+      - name: Build
+        run: gradle :app:assembleRelease --stacktrace --no-daemon
+      - name: Rename
+        run: cp app/build/outputs/apk/release/app-release.apk qingxie.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qingxie-apk
+          path: qingxie.apk
+      - name: Publish to nightly release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly
+          name: 轻写 最新构建
+          prerelease: true
+          files: qingxie.apk
+          body: "每次推送自动构建。手机直接下载 qingxie.apk 安装。"
